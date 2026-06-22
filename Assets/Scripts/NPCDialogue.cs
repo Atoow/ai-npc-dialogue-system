@@ -173,4 +173,35 @@ public class NPCDialogue : MonoBehaviour
     string BuildFullSystemPrompt()
     {
         string p = systemPrompt;
-        p +=
+        p += "\n\n[好感度:" + favorability + "/100] ";
+        if (favorability >= 80) p += "你对玩家好感度很高，态度热情。";
+        else if (favorability >= 50) p += "你对玩家态度中等。";
+        else p += "你对玩家好感度很低，态度冷淡。";
+
+        if (memorySystem != null)
+        {
+            string ctx = memorySystem.GetContext(npcName);
+            if (!string.IsNullOrEmpty(ctx)) p += "\n\n" + ctx;
+        }
+        return p;
+    }
+
+    /// <summary>
+    /// 无分配裁剪——只保留最后 maxLines 行。
+    /// </summary>
+    string TrimLines(string text, int maxLines)
+    {
+        // 统一换行符，避免 \r\n 残留 \r
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        int count = 0;
+        for (int i = text.Length - 1; i >= 0; i--)
+        {
+            if (text[i] == '\n')
+            {
+                count++;
+                if (count >= maxLines) return text.Substring(i + 1);
+            }
+        }
+        return text;
+    }
+}

@@ -88,4 +88,8 @@ public class NPCMemory : MonoBehaviour
         public MemoryEntry(string playerSaid, string npcReplied)
         {
             this.playerSaid = playerSaid;
-          
+            this.npcReplied = npcReplied;
+            this.timestamp = Time.time;
+        }
+    }
+}

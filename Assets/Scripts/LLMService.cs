@@ -194,4 +194,7 @@ public class LLMService : MonoBehaviour
         if (statusCode == 429)
             return "请求太频繁，请稍后再试";
         if (statusCode >= 500 && statusCode < 600)
-       
+            return "AI 服务暂时不可用，请稍后再试";
+        return $"网络错误 [{statusCode}]：{error}";
+    }
+}

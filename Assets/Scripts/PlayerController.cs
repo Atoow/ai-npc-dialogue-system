@@ -55,4 +55,30 @@ public class PlayerController : MonoBehaviour
         rb.linearVelocity = vel;
 
         // 跳跃——物理力，走 FixedUpdate 保证稳定性
-        
+        if (jumpPressed)
+        {
+            rb.AddForce(Vector3.up * jumpForce, ForceMode.Impulse);
+            isGrounded = false;
+            jumpPressed = false;
+        }
+    }
+
+    void OnCollisionEnter(Collision collision)
+    {
+        if (collision.gameObject.CompareTag("Ground"))
+            isGrounded = true;
+    }
+
+    void OnCollisionExit(Collision collision)
+    {
+        if (collision.gameObject.CompareTag("Ground"))
+            isGrounded = false;
+    }
+
+    void OnCollisionStay(Collision collision)
+    {
+        // 确保接触时保持 grounded 状态
+        if (collision.gameObject.CompareTag("Ground"))
+            isGrounded = true;
+    }
+}
