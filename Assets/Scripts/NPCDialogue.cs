@@ -1,10 +1,9 @@
 using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
-using System.Collections;
 
 /// <summary>
-/// 挂到每个 NPC 上，管理对话交互。
+/// NPC 对话交互 —— 玩家走近后按 E 打开对话面板，通过 WebSocket 发给后端。
 /// </summary>
 public class NPCDialogue : MonoBehaviour
 {
@@ -14,66 +13,72 @@ public class NPCDialogue : MonoBehaviour
     public TextMeshProUGUI npcNameLabel;
     public TMP_InputField inputField;
     public Button sendButton;
-    [Tooltip("保留兼容——删掉后 scene 序列化会崩")]
     public TypewriterEffect typewriter;
 
     [Header("NPC 设定")]
-    public string npcName = "老村长";
-    [TextArea(3, 5)]
-    public string systemPrompt = "你是一个游戏中的老村长，说话慢悠悠的。回答简短，2-3句话。";
-    [Range(0, 100)]
-    public int favorability = 50;
+    public string npcName = "铁血战士";
 
-    private const int MAX_HISTORY_LINES = 6;
-
-    private bool playerNearby = false;
-    private string history = "";
-    private string lastPlayerMsg = "";
-    private NPCMemory memorySystem;
-    private bool isWaitingReply = false;  // 防止重复发送
+    private bool _playerNearby = false;
+    private string _history = "";
+    private bool _isWaitingReply = false;
+    private bool _pendingClose = false;
 
     void Start()
     {
-        dialoguePanel.SetActive(false);
-        sendButton.onClick.AddListener(OnSendMessage);
-        memorySystem = FindAnyObjectByType<NPCMemory>();
+        if (dialoguePanel != null) dialoguePanel.SetActive(false);
+        if (sendButton != null) sendButton.onClick.AddListener(OnSendMessage);
+        if (WebSocketClient.Instance != null)
+            WebSocketClient.Instance.OnActionReceived += OnServerMessage;
     }
 
     void Update()
     {
-        if (playerNearby && Input.GetKeyDown(KeyCode.E))
+        if (_playerNearby && Input.GetKeyDown(KeyCode.E))
             ToggleDialogue();
+        if (dialoguePanel != null && dialoguePanel.activeSelf && Input.GetKeyDown(KeyCode.Escape))
+            ClosePanel();
 
-        if (dialoguePanel.activeSelf && Input.GetKeyDown(KeyCode.Escape))
-            dialoguePanel.SetActive(false);
+        if (_pendingClose)
+        {
+            _pendingClose = false;
+            if (dialoguePanel != null) dialoguePanel.SetActive(false);
+        }
 
-        if (dialoguePanel.activeSelf && Input.GetKeyDown(KeyCode.Return))
+        if (dialoguePanel != null && dialoguePanel.activeSelf && Input.GetKeyDown(KeyCode.Return))
             OnSendMessage();
     }
 
     void ToggleDialogue()
     {
+        if (dialoguePanel == null) return;
         bool active = !dialoguePanel.activeSelf;
         dialoguePanel.SetActive(active);
-
         if (active)
         {
-            npcNameLabel.text = npcName;
-            if (string.IsNullOrEmpty(history))
-            {
-                history = "[" + npcName + "] 来啦？有什么想问的？\n";
-            }
-            dialogueText.text = history;
-            inputField.ActivateInputField();
+            if (npcNameLabel != null) npcNameLabel.text = npcName;
+            if (string.IsNullOrEmpty(_history))
+                _history = $"[{npcName}] 嗯？\n";
+            if (dialogueText != null) dialogueText.text = _history;
+            inputField?.ActivateInputField();
         }
+    }
+
+    void ClosePanel()
+    {
+        if (dialoguePanel != null && dialoguePanel.activeSelf)
+            _pendingClose = true;
     }
 
     void OnTriggerEnter(Collider other)
     {
         if (other.CompareTag("Player"))
         {
-            playerNearby = true;
-            Debug.Log("按 E 与 " + npcName + " 对话");
+            _playerNearby = true;
+            WebSocketClient.Instance?.SendToServer(new NPCAction
+            {
+                type = "player_proximity",
+                near = new string[] { npcName }
+            });
         }
     }
 
@@ -81,127 +86,39 @@ public class NPCDialogue : MonoBehaviour
     {
         if (other.CompareTag("Player"))
         {
-            playerNearby = false;
-            isWaitingReply = false;  // 防止协程回调锁死
-            StartCoroutine(CloseNextFrame());
+            _playerNearby = false;
+            ClosePanel();
         }
-    }
-
-    IEnumerator CloseNextFrame()
-    {
-        yield return null;
-        dialoguePanel.SetActive(false);
     }
 
     void OnSendMessage()
     {
-        if (!playerNearby || isWaitingReply) return;
-
-        string msg = inputField.text.Trim();
+        if (!_playerNearby || _isWaitingReply) return;
+        string msg = inputField != null ? inputField.text.Trim() : "";
         if (string.IsNullOrEmpty(msg)) return;
 
-        isWaitingReply = true;
-        lastPlayerMsg = msg;
-        inputField.text = "";
-        inputField.DeactivateInputField();
+        _isWaitingReply = true;
+        if (inputField != null) inputField.text = "";
+        _history += $"[你] {msg}\n";
+        if (dialogueText != null) dialogueText.text = _history + $"[{npcName}] 思考中...\n";
 
-        history += "[你] " + msg + "\n";
-        history = TrimLines(history, MAX_HISTORY_LINES);
-        dialogueText.text = history + "[" + npcName + "] 思考中...\n";
-
-        if (LLMService.Instance == null)
+        WebSocketClient.Instance?.SendToServer(new NPCAction
         {
-            history += "[系统错误] LLM 服务未就绪\n";
-            history = TrimLines(history, MAX_HISTORY_LINES);
-            dialogueText.text = history;
-            isWaitingReply = false;
-            inputField.ActivateInputField();
-            return;
-        }
-
-        LLMService.Instance.SendMessage(
-            BuildFullSystemPrompt(),
-            msg,
-            (reply) => { StartCoroutine(OnReply(reply)); },
-            (err)  => { StartCoroutine(OnError(err)); }
-        );
+            type = "player_talk",
+            target = npcName,
+            text = msg,
+        });
     }
 
-    IEnumerator OnReply(string reply)
+    void OnServerMessage(NPCAction action)
     {
-        // 协程生命周期保护：玩家可能已经离开或对象已销毁
-        if (this == null || dialoguePanel == null || !dialoguePanel.activeSelf)
-        {
-            isWaitingReply = false;
-            yield break;
-        }
+        if (action.type != "speak" || action.npc != npcName) return;
+        if (!_isWaitingReply) return;
 
-        if (memorySystem != null)
-            memorySystem.Remember(npcName, lastPlayerMsg, reply);
-        favorability = Mathf.Clamp(favorability + 1, 0, 100);
-
-        history += "[" + npcName + "] " + reply + "\n";
-        history = TrimLines(history, MAX_HISTORY_LINES);
+        _isWaitingReply = false;
+        _history += $"[{npcName}] {action.text}\n";
 
         if (typewriter != null)
-            typewriter.StartTyping(dialogueText, history);
-        else
-            dialogueText.text = history;
-
-        isWaitingReply = false;
-        inputField.ActivateInputField();
-        yield return null;
-    }
-
-    IEnumerator OnError(string err)
-    {
-        if (this == null || dialoguePanel == null || !dialoguePanel.activeSelf)
-        {
-            isWaitingReply = false;
-            yield break;
-        }
-
-        history += "[系统错误]\n";
-        history = TrimLines(history, MAX_HISTORY_LINES);
-        dialogueText.text = history;
-
-        isWaitingReply = false;
-        inputField.ActivateInputField();
-        yield return null;
-    }
-
-    string BuildFullSystemPrompt()
-    {
-        string p = systemPrompt;
-        p += "\n\n[好感度:" + favorability + "/100] ";
-        if (favorability >= 80) p += "你对玩家好感度很高，态度热情。";
-        else if (favorability >= 50) p += "你对玩家态度中等。";
-        else p += "你对玩家好感度很低，态度冷淡。";
-
-        if (memorySystem != null)
-        {
-            string ctx = memorySystem.GetContext(npcName);
-            if (!string.IsNullOrEmpty(ctx)) p += "\n\n" + ctx;
-        }
-        return p;
-    }
-
-    /// <summary>
-    /// 无分配裁剪——只保留最后 maxLines 行。
-    /// </summary>
-    string TrimLines(string text, int maxLines)
-    {
-        // 统一换行符，避免 \r\n 残留 \r
-        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
-        int count = 0;
-        for (int i = text.Length - 1; i >= 0; i--)
-        {
-            if (text[i] == '\n')
-            {
-                count++;
-                if (count >= maxLines) return text.Substring(i + 1);
-            }
-        }
-        return text;
-    }
-}
+            typewriter.StartTyping(dialogueText, _history);
+        else if (dialogueText != null)
+            dialogueText.te
